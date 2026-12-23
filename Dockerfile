@@ -1,0 +1,38 @@
+# Packages https://github.com/elfhosted/fakearr (CC BY-NC 4.0).
+# The upstream source is fetched at build time and is not stored in this repository.
+
+FROM alpine:3.25 AS source
+
+RUN apk add --no-cache ca-certificates git
+
+ARG UPSTREAM_REPO=https://github.com/elfhosted/fakearr.git
+ARG UPSTREAM_REF=5a3c4a88e16df5f44ec076224c9a28942f58120e
+
+WORKDIR /src
+RUN git clone --no-checkout "$UPSTREAM_REPO" . \
+    && git checkout --detach "$UPSTREAM_REF" \
+    && rm -rf .git .env* ./*.env
+
+
+FROM python:3.9-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    FLASK_APP=fakearr.py
+
+WORKDIR /app
+
+COPY --from=source /src/requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY --from=source /src/ ./
+
+EXPOSE 5001
+
+# python:3.9-slim has no curl. The opener ignores HTTP_PROXY, because a proxy cannot reach this loopback address.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["python", "-c", "import sys, urllib.request as r; sys.exit(r.build_opener(r.ProxyHandler({})).open('http://127.0.0.1:5001/api?t=caps', timeout=4).status != 200)"]
+
+# No USER instruction: like upstream, the image runs as root by default.
+# FakeArr writes only to /tmp/nzb_files, which it creates at startup, so --user 99:100 works too.
+CMD ["python", "fakearr.py"]

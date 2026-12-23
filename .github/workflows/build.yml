@@ -1,0 +1,127 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # Daily, to pick up new commits on elfhosted/fakearr main.
+    # GitHub disables this schedule after 60 days without activity in this repository.
+    # Enable it again with: gh workflow enable build.yml
+    - cron: '23 4 * * *'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/fakearr
+  UPSTREAM_REPO: https://github.com/elfhosted/fakearr.git
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve upstream commit
+        id: upstream
+        run: |
+          sha=$(git ls-remote --exit-code "$UPSTREAM_REPO" refs/heads/main | cut -f1)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Upstream commit: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          # Without this, a push of a v* tag also moves "latest".
+          flavor: latest=false
+          tags: |
+            type=raw,value=rolling,enable={{is_default_branch}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+            type=ref,event=tag
+          labels: |
+            org.opencontainers.image.title=fakearr
+            org.opencontainers.image.description=Unofficial build of elfhosted/fakearr
+            org.opencontainers.image.licenses=CC-BY-NC-4.0
+            io.github.rorar.fakearr.upstream-revision=${{ steps.upstream.outputs.sha }}
+
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: fakearr:smoke-test
+          build-args: |
+            UPSTREAM_REPO=${{ env.UPSTREAM_REPO }}
+            UPSTREAM_REF=${{ steps.upstream.outputs.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The daily build publishes whatever upstream main holds.
+      # A failure here leaves the published tags on the last working image.
+      - name: Smoke test
+        env:
+          TEST_IMAGE: fakearr:smoke-test
+        run: |
+          trap 'docker logs fakearr-smoke' ERR
+          base=http://127.0.0.1:5001
+          for user in 0:0 99:100; do
+            echo "== user $user"
+            docker run -d --name fakearr-smoke --user "$user" -p 127.0.0.1:5001:5001 \
+              -e EASYNEWS_VERSION=plusplus \
+              -e EASYNEWS_ADDON_URL=http://127.0.0.1:9 \
+              -e EASYNEWS_USERNAME=dummy \
+              -e EASYNEWS_PASSWORD=dummy \
+              -e FAKEARR_BASE_URL="$base" \
+              "$TEST_IMAGE"
+            for _ in {1..45}; do
+              health=$(docker inspect -f '{{.State.Health.Status}}' fakearr-smoke)
+              [ "$health" = starting ] || break
+              sleep 2
+            done
+            echo "health: $health"
+            [ "$health" = healthy ]
+            curl -fsS "$base/api?t=caps" | grep '<caps' >/dev/null
+            curl -fsS "$base/api?t=search" | grep '<item>' >/dev/null
+            # The NZB route is the only code that writes to disk.
+            curl -fsS "$base/fake_nzb/smoke.nzb" | grep '<nzb' >/dev/null
+            docker rm -f fakearr-smoke
+          done
+
+      - uses: docker/login-action@v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          # Publish one plain amd64 manifest, without an attestation entry.
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            UPSTREAM_REPO=${{ env.UPSTREAM_REPO }}
+            UPSTREAM_REF=${{ steps.upstream.outputs.sha }}
+          cache-from: type=gha
