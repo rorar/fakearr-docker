@@ -14,22 +14,37 @@ RUN git clone --no-checkout "$UPSTREAM_REPO" . \
     && rm -rf .git .env* ./*.env
 
 
-FROM python:3.9-slim
+# Upstream uses python:3.9-slim, which gets no security updates since October 2025.
+FROM python:3.14-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     FLASK_APP=fakearr.py
 
+# The workflow passes a new value every day. It invalidates the cache of the RUN steps below,
+# so that they install the current patches.
+ARG PATCH_LEVEL=none
+
+RUN echo "patch level: $PATCH_LEVEL" \
+    && apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
+# Upstream pins old versions of these packages. They have known vulnerabilities, and Werkzeug 2.2.2
+# does not start on Python 3.14.
 COPY --from=source /src/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN echo "patch level: $PATCH_LEVEL" \
+    && pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir --upgrade pip flask requests urllib3 uvicorn werkzeug \
+    && pip check
 
 COPY --from=source /src/ ./
 
 EXPOSE 5001
 
-# python:3.9-slim has no curl. The opener ignores HTTP_PROXY, because a proxy cannot reach this loopback address.
+# The base image has no curl. The opener ignores HTTP_PROXY, because a proxy cannot reach this loopback address.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD ["python", "-c", "import sys, urllib.request as r; sys.exit(r.build_opener(r.ProxyHandler({})).open('http://127.0.0.1:5001/api?t=caps', timeout=4).status != 200)"]
 

@@ -8,7 +8,7 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    # Daily, to pick up new commits on elfhosted/fakearr main.
+    # Daily, to pick up security patches and new commits on elfhosted/fakearr main.
     # GitHub disables this schedule after 60 days without activity in this repository.
     # Enable it again with: gh workflow enable build.yml
     - cron: '23 4 * * *'
@@ -40,6 +40,17 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Upstream commit: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
 
+      # The Dockerfile installs current packages again when this value changes:
+      # once a day, and on every manual run.
+      - name: Set patch level
+        id: patch
+        run: |
+          level=$(date -u +%F)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            level="$level-$GITHUB_RUN_ID"
+          fi
+          echo "level=$level" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@v4
 
       - uses: docker/metadata-action@v6
@@ -69,6 +80,7 @@ jobs:
           build-args: |
             UPSTREAM_REPO=${{ env.UPSTREAM_REPO }}
             UPSTREAM_REF=${{ steps.upstream.outputs.sha }}
+            PATCH_LEVEL=${{ steps.patch.outputs.level }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -77,6 +89,14 @@ jobs:
       - name: Smoke test
         env:
           TEST_IMAGE: fakearr:smoke-test
+          fake_addon: |
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            class Addon(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"streams": [{"name": "smoke-stream"}]}')
+            HTTPServer(("127.0.0.1", 8099), Addon).serve_forever()
         run: |
           trap 'docker logs fakearr-smoke' ERR
           base=http://127.0.0.1:5001
@@ -87,7 +107,7 @@ jobs:
             docker run -d --name fakearr-smoke --user "$user" -p 127.0.0.1:5001:5001 \
               ${debug:+-e "FLASK_DEBUG=$debug"} \
               -e EASYNEWS_VERSION=plusplus \
-              -e EASYNEWS_ADDON_URL=http://127.0.0.1:9 \
+              -e EASYNEWS_ADDON_URL=http://127.0.0.1:8099 \
               -e EASYNEWS_USERNAME=dummy \
               -e EASYNEWS_PASSWORD=dummy \
               -e FAKEARR_BASE_URL="$base" \
@@ -103,6 +123,9 @@ jobs:
             curl -fsS "$base/api?t=search" | grep '<item>' >/dev/null
             # The NZB route is the only code that writes to disk.
             curl -fsS "$base/fake_nzb/smoke.nzb" | grep '<nzb' >/dev/null
+            # A search against a fake addon, because the daily build updates the HTTP client.
+            docker exec -d fakearr-smoke python -c "$fake_addon"
+            timeout 20 bash -c "until curl -fsS '$base/api?t=movie&imdbid=tt1' | grep '<title>smoke-stream<' >/dev/null; do sleep 1; done"
             [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/console")" = "$console" ]
             # A container that ignores the stop signal is killed and exits with 137.
             docker stop fakearr-smoke
@@ -131,4 +154,16 @@ jobs:
           build-args: |
             UPSTREAM_REPO=${{ env.UPSTREAM_REPO }}
             UPSTREAM_REF=${{ steps.upstream.outputs.sha }}
+            PATCH_LEVEL=${{ steps.patch.outputs.level }}
           cache-from: type=gha
+
+      # Runs after the push on purpose: the new image is never worse than the published one.
+      # A failure means that a patch exists, but the build did not pick it up.
+      # .grype.yaml excludes the Python interpreter and states the reason.
+      - name: Scan for vulnerabilities with an available fix
+        uses: anchore/scan-action@v7
+        with:
+          image: fakearr:smoke-test
+          only-fixed: true
+          severity-cutoff: high
+          output-format: table

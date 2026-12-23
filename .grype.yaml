@@ -1,0 +1,8 @@
+# Used by the scan step in .github/workflows/build.yml.
+ignore:
+  # Grype counts a Python CVE as fixed when only another or an unreleased Python branch has the fix.
+  # No build can install that fix, so the scan would fail every day until the backport is released.
+  # The daily build always pulls the newest python image of the version in the Dockerfile.
+  - package:
+      name: python
+      type: binary

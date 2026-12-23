@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # New Python and Alpine versions in the Dockerfile.
+  # Patches within a version need no pull request, because the daily build pulls them.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
