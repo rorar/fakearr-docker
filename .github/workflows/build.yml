@@ -80,9 +80,12 @@ jobs:
         run: |
           trap 'docker logs fakearr-smoke' ERR
           base=http://127.0.0.1:5001
-          for user in 0:0 99:100; do
-            echo "== user $user"
+          # user, expected status of the Werkzeug console, FLASK_DEBUG (unset in the first two cases)
+          for case in '0:0 404' '99:100 404' '99:100 200 1'; do
+            read -r user console debug <<< "$case"
+            echo "== user $user, FLASK_DEBUG=${debug:-unset}"
             docker run -d --name fakearr-smoke --user "$user" -p 127.0.0.1:5001:5001 \
+              ${debug:+-e "FLASK_DEBUG=$debug"} \
               -e EASYNEWS_VERSION=plusplus \
               -e EASYNEWS_ADDON_URL=http://127.0.0.1:9 \
               -e EASYNEWS_USERNAME=dummy \
@@ -100,7 +103,11 @@ jobs:
             curl -fsS "$base/api?t=search" | grep '<item>' >/dev/null
             # The NZB route is the only code that writes to disk.
             curl -fsS "$base/fake_nzb/smoke.nzb" | grep '<nzb' >/dev/null
-            docker rm -f fakearr-smoke
+            [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/console")" = "$console" ]
+            # A container that ignores the stop signal is killed and exits with 137.
+            docker stop fakearr-smoke
+            [ "$(docker inspect -f '{{.State.ExitCode}}' fakearr-smoke)" = 0 ]
+            docker rm fakearr-smoke
           done
 
       - uses: docker/login-action@v4

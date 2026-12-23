@@ -62,11 +62,12 @@ To run without root, for example on Unraid, add `--user 99:100`.
 
 ## Security
 
-Keep port `5001` inside a trusted network. The image keeps the runtime behavior of upstream:
+Keep port `5001` inside a trusted network:
 
 - FakeArr has no authentication.
-- FakeArr runs the Flask development server with `debug=True`. This exposes the Werkzeug debugger, which can run code in the container and is protected only by a PIN. The PIN is in the container log.
-- The container log contains your EasyNews username and password, because FakeArr logs every addon URL. They are URL-encoded there (`@` appears as `%40`), so a text search for your password can miss them. Before you share a log, remove every line that contains `%22password%22`.
+- FakeArr runs on the Flask development server.
+- The Werkzeug debugger is off by default, whereas upstream always turns it on. To turn it on for troubleshooting, add `-e FLASK_DEBUG=1`. The debugger can run code in the container and is protected only by a PIN, which is in the container log.
+- With either setting, the container log contains your EasyNews username and password, because FakeArr logs every addon URL. They are URL-encoded there (`@` appears as `%40`), so a text search for your password can miss them. Before you share a log, remove every line that contains `%22password%22`.
 
 ## Build locally
 
@@ -82,6 +83,6 @@ FakeArr is the work of ElfHosted and its contributors. It is licensed under
 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), which does not permit commercial use.
 See the [upstream license file](https://github.com/elfhosted/fakearr/blob/main/LICENCE.md). The image contains a copy at `/app/LICENCE.md`.
 
-Changes in the image: the application code is unmodified. The image leaves out `.git` and `sample.env`, and it adds a health check.
+Changes in the image: the application code is unmodified. The image leaves out `.git` and `sample.env` and adds a health check. It starts FakeArr with `flask run` instead of `python fakearr.py`, so that the debugger is off by default.
 
 ElfHosted does not endorse this repository and is not affiliated with it.

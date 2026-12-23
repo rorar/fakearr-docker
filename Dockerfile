@@ -35,4 +35,9 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 
 # No USER instruction: like upstream, the image runs as root by default.
 # FakeArr writes only to /tmp/nzb_files, which it creates at startup, so --user 99:100 works too.
-CMD ["python", "fakearr.py"]
+#
+# "python fakearr.py" always turns on the Werkzeug debugger, because debug=True is fixed in the code.
+# "flask run" serves the same app, and FLASK_DEBUG=1 turns the debugger on.
+# As PID 1, "flask run" ignores SIGTERM, so "docker stop" would kill it after 10 seconds. SIGINT stops it cleanly.
+STOPSIGNAL SIGINT
+CMD ["flask", "run", "--host", "0.0.0.0", "--port", "5001"]
