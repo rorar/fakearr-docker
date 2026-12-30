@@ -15,7 +15,7 @@ RUN git clone --no-checkout "$UPSTREAM_REPO" . \
 
 
 # Upstream uses python:3.9-slim, which gets no security updates since October 2025.
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
